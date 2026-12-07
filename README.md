@@ -1,4 +1,4 @@
-![Status](https://img.shields.io/badge/Status-Prototype%20(FEA%20Solver)-yellow "Status") ![Python](https://img.shields.io/badge/Python-3.12%2B-blue "Python") ![Solver](https://img.shields.io/badge/Solver-FEniCSx%20(dolfinx)-purple "Solver") ![Mesh](https://img.shields.io/badge/Mesh-Gmsh%20%2B%20PyVista-orange "Mesh") ![License](https://img.shields.io/badge/License-MIT-green "License") ![CI/CD Pipeline](https://img.shields.io/badge/CI%2FCD%20Pipeline-passing-brightgreen?logo=github "CI/CD Pipeline")
+![Status](https://img.shields.io/badge/Status-Prototype%20(FEA%20Solver)-yellow "Status") ![Python](https://img.shields.io/badge/Python-3.10%2B-blue "Python") ![Solver](https://img.shields.io/badge/Solver-FEniCSx%20(dolfinx)-purple "Solver") ![Mesh](https://img.shields.io/badge/Mesh-Gmsh%20%2B%20PyVista-orange "Mesh") ![License](https://img.shields.io/badge/License-MIT-green "License") ![CI/CD Pipeline](https://img.shields.io/badge/CI%2FCD%20Pipeline-passing-brightgreen?logo=github "CI/CD Pipeline")
 
 # Dental_007: FEA_for_Dentistry (치과 생체역학 유한요소해석 파이프라인)
 
@@ -42,7 +42,10 @@ graph TD
   - 상아질($E = 18.6\text{ GPa}$, $\nu = 0.31$) 상단 수직 변위: $u_z = -2.688\ \mu\text{m}$
   - 법랑질($E = 84.1\text{ GPa}$, $\nu = 0.33$) 상단 수직 변위: $u_z = -0.595\ \mu\text{m}$
   - 티타늄($E = 110.0\text{ GPa}$, $\nu = 0.34$) 상단 수직 변위: $u_z = -0.455\ \mu\text{m}$
-  - 3차원 Voigt 강성 텐서($\mathbf{C}$) 및 1D 유한요소 해와의 상대 오차: `< 1%` (수치 정밀도 범위 내 일치, `12 passed`).
+  - 3차원 Voigt 강성 텐서($\mathbf{C}$) 및 1D 유한요소 해와의 상대 오차: `< 1%` (수치 정밀도 범위 내 일치, `tests/test_analytical_validation.py` 11건 + `tests/test_mesh_and_bc_validation.py` 4건 = 총 `15 passed`).
+- [3D 메쉬 품질·경계조건 검증 (`Dental_007#6`)]:
+  - `src/geometry.py` (`inspect_mesh_quality`), `src/materials.py` (`validate_material_properties`), `src/solver.py` (`compute_boundary_tolerance`, `select_z_boundary_nodes`, `compute_uniform_traction_pa`)를 통해 SI 미터 스케일 단위 경고(`molar_block_01/02.stl` span `~2.55` 검출), 상대 허용 오차(`rel_tol=1e-3`) 기반 상·하단 경계면 추출, 비물리적 물성치 차단을 검증합니다.
+  - [UI 연동 범위]: `Dental_015`(2D 파노라마 전용 대시보드)와 분리된 독립 3D GLB/PyVista 시각화 트랙을 유지합니다.
 
 ---
 

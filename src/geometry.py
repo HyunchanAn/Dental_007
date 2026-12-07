@@ -12,10 +12,55 @@ except ImportError:
     trimesh = None
 
 
+def inspect_mesh_quality(mesh_path):
+    """
+    Inspect a surface (.stl/.obj) or volumetric (.xdmf/.msh) 3D mesh for FEA readiness:
+    vertex count, cell counts, bounding-box span, SI scale sanity check for dental anatomy,
+    and degenerate cell check.
+    """
+    if not os.path.exists(mesh_path):
+        raise FileNotFoundError(f"Mesh file not found: {mesh_path}")
+
+    mesh_obj = meshio.read(mesh_path)
+    pts = np.asarray(mesh_obj.points, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] == 0 or pts.shape[1] < 3:
+        raise ValueError(f"Mesh {mesh_path} has invalid or empty point array: shape={pts.shape}")
+
+    bb_min = pts.min(axis=0)[:3]
+    bb_max = pts.max(axis=0)[:3]
+    span = bb_max - bb_min
+    cell_counts = {c.type: int(len(c.data)) for c in mesh_obj.cells}
+
+    # Typical human molar crown-root block is ~10-30 mm (0.01-0.03 m in SI).
+    # If max span > 0.10, coordinates are likely in cm, mm, or arbitrary normalized units.
+    max_span = float(np.max(span))
+    unit_warning = None
+    if max_span > 0.10:
+        unit_warning = (
+            f"Max bounding-box span is {max_span:.4f} (exceeds 0.10 m for tooth anatomy). "
+            "Verify coordinate units and rescale to SI meters before applying Pa/N loads."
+        )
+    elif max_span < 1e-4:
+        unit_warning = f"Max bounding-box span is unexpectedly small ({max_span:.6e})."
+
+    return {
+        "path": str(mesh_path),
+        "num_points": int(pts.shape[0]),
+        "cell_counts": cell_counts,
+        "bbox_min": [round(float(v), 6) for v in bb_min],
+        "bbox_max": [round(float(v), 6) for v in bb_max],
+        "span": [round(float(v), 6) for v in span],
+        "has_volume_tetra": cell_counts.get("tetra", 0) > 0,
+        "unit_warning": unit_warning,
+    }
+
+
 def convert_stl_to_mesh(stl_path, output_path="molar_mesh.xdmf", solidity_check=True):
     """
     STL 파일을 읽어 FEniCS 사용 가능한 Volumetric Mesh (.xdmf)로 변환합니다.
     """
+    if not os.path.exists(stl_path):
+        raise FileNotFoundError(f"Input STL file not found: {stl_path}")
     print(f"Loading STL from {stl_path}...")
 
     # 1. Trimesh & PyVista 수리 (기하학적/위상학적 극한 수리)

@@ -1,13 +1,19 @@
 # Note: This code is designed to run in a FEniCSx environment (WSL2/Linux/Docker)
 # Windows native support for dolfinx is limited.
 
+import numpy as np
+
+try:
+    from src.materials import validate_material_properties
+except ImportError:
+    from materials import validate_material_properties
+
 try:
     import dolfinx
     from dolfinx import fem, mesh, io, default_scalar_type
     from dolfinx.fem.petsc import LinearProblem
     import ufl
     from mpi4py import MPI
-    import numpy as np
 except ImportError:
     print(
         "Error: FEniCSx (dolfinx) not found. Please run this in a WSL2/Linux environment with dolfinx installed."
@@ -17,7 +23,60 @@ except ImportError:
     ufl = None
 
 
-def solve_dentin_mechanics(mesh_path, materials, output_path="results.xdmf"):
+def compute_boundary_tolerance(z_min: float, z_max: float, rel_tol: float = 1e-3) -> float:
+    """
+    Compute scale-invariant Z-axis boundary selection tolerance.
+    Avoids fixed absolute atol=1e-3 capturing 10% of a 10mm (0.01m) tooth in SI meters.
+    """
+    height = float(z_max) - float(z_min)
+    if height <= 0.0:
+        raise ValueError(f"Degenerate mesh Z-span: z_min={z_min}, z_max={z_max}")
+    return max(1e-9, height * float(rel_tol))
+
+
+def select_z_boundary_nodes(coords: np.ndarray, rel_tol: float = 1e-3) -> dict:
+    """
+    Identify bottom (fixed Dirichlet) and top (loaded Neumann) node indices along Z.
+    """
+    pts = np.asarray(coords, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] == 0 or pts.shape[1] < 3:
+        raise ValueError("coords must be a non-empty (N, 3) array.")
+    z_vals = pts[:, 2]
+    z_min = float(np.min(z_vals))
+    z_max = float(np.max(z_vals))
+    tol = compute_boundary_tolerance(z_min, z_max, rel_tol=rel_tol)
+    bottom_idx = np.where(np.isclose(z_vals, z_min, atol=tol))[0]
+    top_idx = np.where(np.isclose(z_vals, z_max, atol=tol))[0]
+    if len(bottom_idx) == 0 or len(top_idx) == 0:
+        raise ValueError("Failed to locate non-empty bottom/top boundary nodes.")
+    return {
+        "z_min": z_min,
+        "z_max": z_max,
+        "tol": tol,
+        "bottom_indices": bottom_idx,
+        "top_indices": top_idx,
+    }
+
+
+def compute_uniform_traction_pa(total_force_n: float = 500.0, loading_area_m2: float = 1e-4) -> float:
+    """
+    Compute uniform compressive Z-traction (Pa, negative downward) from force (N) and area (m^2).
+    """
+    if total_force_n <= 0.0:
+        raise ValueError(f"total_force_n must be positive (got {total_force_n}).")
+    if loading_area_m2 <= 0.0:
+        raise ValueError(f"loading_area_m2 must be positive (got {loading_area_m2}).")
+    return -float(total_force_n) / float(loading_area_m2)
+
+
+def solve_dentin_mechanics(
+    mesh_path,
+    materials,
+    output_path="results.xdmf",
+    total_force_n: float = 500.0,
+    loading_area_m2: float = 1e-4,
+    boundary_rel_tol: float = 1e-3,
+):
     """
     Solves the static linear elasticity problem for the dentin block.
 
@@ -37,19 +96,20 @@ def solve_dentin_mechanics(mesh_path, materials, output_path="results.xdmf"):
     # 2. Define Function Space (Vector Element for displacement)
     V = fem.VectorFunctionSpace(domain, ("Lagrange", 1))
 
-    # 3. Define Boundary Conditions
-    # Assumption: Bottom surface (z=min) is fixed, Top surface (z=max) has load
-    # Find bounding box
+    # 3. Define Boundary Conditions (scale-invariant relative tolerance)
     coords = domain.geometry.x
-    z_min = np.min(coords[:, 2])
-    z_max = np.max(coords[:, 2])
+    z_min = float(np.min(coords[:, 2]))
+    z_max = float(np.max(coords[:, 2]))
+    z_tol = compute_boundary_tolerance(z_min, z_max, rel_tol=boundary_rel_tol)
 
     # Bottom Fixed (Dirichlet BC)
     def bottom_boundary(x):
-        return np.isclose(x[2], z_min, atol=1e-3)
+        return np.isclose(x[2], z_min, atol=z_tol)
 
     fdim = domain.topology.dim - 1
     bottom_facets = mesh.locate_entities_boundary(domain, fdim, bottom_boundary)
+    if len(bottom_facets) == 0:
+        raise ValueError(f"No bottom boundary facets found at z_min={z_min} (tol={z_tol}).")
 
     u_D = np.array([0, 0, 0], dtype=default_scalar_type)
     bc = fem.dirichletbc(u_D, fem.locate_dofs_topological(V, fdim, bottom_facets), V)
@@ -58,9 +118,9 @@ def solve_dentin_mechanics(mesh_path, materials, output_path="results.xdmf"):
     u = ufl.TrialFunction(V)
     v = ufl.TestFunction(V)
 
-    # Extract properties
-    E = materials.get("youngs_modulus", 1.8e10)
-    nu = materials.get("poissons_ratio", 0.31)
+    validated = validate_material_properties(materials)
+    E = validated["youngs_modulus"]
+    nu = validated["poissons_ratio"]
 
     # Lame parameters for Isotropic base
     lambda_ = (E * nu) / ((1 + nu) * (1 - 2 * nu))
@@ -74,16 +134,13 @@ def solve_dentin_mechanics(mesh_path, materials, output_path="results.xdmf"):
         return lambda_ * ufl.nabla_div(u) * ufl.Identity(len(u)) + 2 * mu * epsilon(u)
 
     # 5. Define Load (Neumann BC)
-    # Apply 500N distributed over the top surface
-    # Area calculation needed for pressure, or simple traction vector
-    # Here we assume a distributed traction T over the top surface
-
-    # Identifying top surface for integration
-    boundaries = [(1, lambda x: np.isclose(x[2], z_max, atol=1e-3))]
+    boundaries = [(1, lambda x: np.isclose(x[2], z_max, atol=z_tol))]
 
     facet_indices, facet_markers = [], []
     for marker, locator in boundaries:
         facets = mesh.locate_entities_boundary(domain, fdim, locator)
+        if len(facets) == 0:
+            raise ValueError(f"No top loading facets found at z_max={z_max} (tol={z_tol}).")
         facet_indices.append(facets)
         facet_markers.append(np.full_like(facets, marker))
 
@@ -97,13 +154,8 @@ def solve_dentin_mechanics(mesh_path, materials, output_path="results.xdmf"):
 
     ds = ufl.Measure("ds", domain=domain, subdomain_data=facet_tag)
 
-    # Traction Vector (Negative Z direction)
-    # Total Force = 500 N. If Area is A, Traction = 500/A.
-    # For simplicity in this demo, we apply raw value logic or estimate Area.
-    # In FEniCS, 'ds' integral automatically handles the area integration.
-    # So if we put 'traction' (Stress units), Integrated is Force.
-    # Let's approximate loading area as 1 cm^2 = 1e-4 m^2 -> 500 / 1e-4 = 5e6 Pa = 5 MPa
-    traction = ufl.Constant(domain, default_scalar_type((0, 0, -5e6)))
+    traction_z = compute_uniform_traction_pa(total_force_n, loading_area_m2)
+    traction = ufl.Constant(domain, default_scalar_type((0, 0, traction_z)))
 
     # Total Potential Energy / Weak Form
     a = ufl.inner(sigma(u), epsilon(v)) * ufl.dx

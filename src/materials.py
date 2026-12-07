@@ -64,10 +64,30 @@ def parse_ansys_xml(xml_path):
     return properties
 
 
+def validate_material_properties(materials):
+    """
+    Validate isotropic linear elastic material properties in SI units.
+    Raises ValueError for non-physical Young's modulus, Poisson's ratio, or density.
+    """
+    if not isinstance(materials, dict):
+        raise ValueError("materials must be a dictionary.")
+    E = float(materials.get("youngs_modulus", DENTIN_DEFAULTS["youngs_modulus"]))
+    nu = float(materials.get("poissons_ratio", DENTIN_DEFAULTS["poissons_ratio"]))
+    rho = float(materials.get("density", DENTIN_DEFAULTS["density"]))
+    if E <= 0.0:
+        raise ValueError(f"youngs_modulus must be positive (got {E}).")
+    if not (-1.0 < nu < 0.5):
+        raise ValueError(f"poissons_ratio must satisfy -1 < nu < 0.5 (got {nu}).")
+    if rho <= 0.0:
+        raise ValueError(f"density must be positive (got {rho}).")
+    return {"youngs_modulus": E, "poissons_ratio": nu, "density": rho}
+
+
 def get_stiffness_matrix(E, nu):
     """
-    등방성 강성 행렬 변환 (Lame Constants)
+    Isotropic Lame constants (lambda, mu) from Young's modulus E and Poisson's ratio nu.
     """
+    validate_material_properties({"youngs_modulus": E, "poissons_ratio": nu, "density": 1.0})
     lambda_ = (E * nu) / ((1 + nu) * (1 - 2 * nu))
     mu = E / (2 * (1 + nu))
     return lambda_, mu
